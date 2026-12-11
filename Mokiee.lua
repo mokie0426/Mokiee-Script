@@ -1,6 +1,14 @@
+--[[
+  MLBB Tools v6.4  ·  Anti-Cheat & Radar Edition
+  Main Developer: Mokiee
+  Source Features: Azura
+  Requires: GameGuardian (Lua API)
+  Educational use only.
+--]]
+
 local CREDIT_MAIN = "Mokiee"
 local CREDIT_SRC  = "Azura"
-local VERSION     = "6.3"
+local VERSION     = "6.4"
 
 local state = {
     radar_hero = false,
@@ -87,6 +95,9 @@ local function toggleRadarHero()
     end
 end
 
+-- ═══════════════════════════════════════════════════════════
+--  ANTI-CHEAT DETECTION MODULE
+-- ═══════════════════════════════════════════════════════════
 local function detectSpeedHack()
     local ok, speed = pcall(gg.getSpeed)
     if ok and type(speed) == "number" and speed ~= 1.0 then
@@ -180,6 +191,9 @@ local function runAntiCheatScan(showPopup)
     return #findings > 0, findings
 end
 
+-- ═══════════════════════════════════════════════════════════
+--  UTILITY & SAFETY
+-- ═══════════════════════════════════════════════════════════
 local function safeMode()
     t("🛡️ Applying Safe Mode...")
     local pairsToRename = {
@@ -230,6 +244,9 @@ local function cleanupAll()
     t(did and "🧹 Cleanup complete" or "🧹 Nothing to clean")
 end
 
+-- ═══════════════════════════════════════════════════════════
+--  MENU UI
+-- ═══════════════════════════════════════════════════════════
 local function row(label, on)
     return (on and "🟢  " or "🔴  ") .. string.format("%-14s", label) .. (on and "ON " or "OFF")
 end
@@ -334,6 +351,9 @@ local function mainMenu()
     end
 end
 
+-- ═══════════════════════════════════════════════════════════
+--  STARTUP
+-- ═══════════════════════════════════════════════════════════
 gg.alert(
     "🎮  MLBB TOOLS  v" .. VERSION .. "\n\n" ..
     "UI & Layout: " .. CREDIT_MAIN .. "\n" ..
@@ -348,9 +368,6 @@ while true do
     if gg.isVisible(true) then
         gg.setVisible(false)
         mainMenu()
-    end
-    gg.sleep(100)
-end   mainMenu()
     end
     gg.sleep(100)
 end
