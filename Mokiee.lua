@@ -1,18 +1,11 @@
 local CREDIT_MAIN = "Mokiee"
 local CREDIT_SRC  = "Azura"
-local VERSION     = "6.1"
+local VERSION     = "6.3"
 
 local state = {
-    radar_hero  = false,
-    drone_on    = false,
-    drone_level = 0
+    radar_hero = false,
+    ac_alert   = false
 }
-
-local DRONE_X_BASE = 1089806008
-local DRONE_Y_BASE = -1053839852
-local DRONE_Z_BASE = 1089722122
-local DRONE_STEP   = 3000000
-local drone_addrs  = {}
 
 local function t(m)
     gg.toast(m)
@@ -20,6 +13,11 @@ end
 
 local function c()
     gg.clearResults()
+end
+
+local function safeRename(srcPath, dstPath)
+    local ok, err = os.rename(srcPath, dstPath)
+    return ok and true or false, err
 end
 
 local function applyEdits(results, newValue, expectedFlag)
@@ -89,145 +87,136 @@ local function toggleRadarHero()
     end
 end
 
-local function getDroneValues(level)
-    local d = DRONE_STEP * level
-    return DRONE_X_BASE + d, DRONE_Y_BASE + d, DRONE_Z_BASE + d
+local function detectSpeedHack()
+    local ok, speed = pcall(gg.getSpeed)
+    if ok and type(speed) == "number" and speed ~= 1.0 then
+        return true, "GG Speedhack detected (" .. tostring(speed) .. "x)"
+    end
+    return false, nil
 end
 
-local function applyDrone(level)
-    if level == 0 then
-        return 0
+local function detectTargetProcess()
+    local ok, info = pcall(gg.getTargetInfo)
+    if not ok or type(info) ~= "table" then
+        return true, "Unable to read target process info (possible hook/sandbox)"
     end
-    local x, y, z = getDroneValues(level)
-
-    gg.setRanges(gg.REGION_C_BSS | gg.REGION_ANONYMOUS)
-    c()
-    gg.searchNumber("1089806008;-1053839852;1089722122", gg.TYPE_DWORD)
-    local results = gg.getResults(100)
-    if not results or #results == 0 then
-        return 0
+    if info.x64 == nil and info.processName == nil then
+        return true, "Incomplete target process metadata"
     end
+    return false, nil
+end
 
-    local edits = {}
-    drone_addrs = {}
+local function detectDebuggerOrHook()
+    if type(debug) == "table" and type(debug.gethook) == "function" then
+        local hookFn = pcall(debug.gethook) and debug.gethook() or nil
+        if hookFn ~= nil then
+            return true, "Active Lua debug hook detected"
+        end
+    end
+    return false, nil
+end
 
-    for i = 1, #results, 3 do
-        if results[i] and results[i + 1] and results[i + 2] then
-            local addrX = results[i].address
-            local addrY = results[i + 1].address
-            local addrZ = results[i + 2].address
+local function detectSuspiciousPaths()
+    local paths = {
+        "/data/local/tmp",
+        "/system/xbin/su",
+        "/system/bin/su",
+        "/sbin/su"
+    }
+    local found = {}
+    for _, p in ipairs(paths) do
+        local f = io.open(p, "r")
+        if f then
+            f:close()
+            table.insert(found, p)
+        end
+    end
+    if #found > 0 then
+        return true, "Suspicious path accessible: " .. table.concat(found, ", ")
+    end
+    return false, nil
+end
 
-            table.insert(edits, {address = addrX, flags = gg.TYPE_DWORD, value = tostring(x), freeze = true})
-            table.insert(edits, {address = addrY, flags = gg.TYPE_DWORD, value = tostring(y), freeze = true})
-            table.insert(edits, {address = addrZ, flags = gg.TYPE_DWORD, value = tostring(z), freeze = true})
+local function runAntiCheatScan(showPopup)
+    local findings = {}
 
-            table.insert(drone_addrs, {x = addrX, y = addrY, z = addrZ})
+    local checks = {
+        detectSpeedHack,
+        detectTargetProcess,
+        detectDebuggerOrHook,
+        detectSuspiciousPaths
+    }
+
+    for _, fn in ipairs(checks) do
+        local flagged, reason = fn()
+        if flagged and reason then
+            table.insert(findings, "• " .. reason)
         end
     end
 
-    if #edits > 0 then
-        gg.setValues(edits)
-        pcall(gg.addListItems, edits)
-        return #drone_addrs
-    end
-    return 0
-end
+    state.ac_alert = (#findings > 0)
 
-local function restoreDrone()
-    if #drone_addrs == 0 then
-        return
-    end
-    local toSet = {}
-    local list = gg.getListItems() or {}
-    local toRemove = {}
-
-    for _, addr in ipairs(drone_addrs) do
-        table.insert(toSet, {address = addr.x, flags = gg.TYPE_DWORD, value = tostring(DRONE_X_BASE), freeze = false})
-        table.insert(toSet, {address = addr.y, flags = gg.TYPE_DWORD, value = tostring(DRONE_Y_BASE), freeze = false})
-        table.insert(toSet, {address = addr.z, flags = gg.TYPE_DWORD, value = tostring(DRONE_Z_BASE), freeze = false})
-    end
-    gg.setValues(toSet)
-
-    for _, item in ipairs(list) do
-        for _, addr in ipairs(drone_addrs) do
-            if item.address == addr.x or item.address == addr.y or item.address == addr.z then
-                table.insert(toRemove, item)
-            end
-        end
-    end
-    if #toRemove > 0 then
-        pcall(gg.removeListItems, toRemove)
-    end
-    drone_addrs = {}
-end
-
-local function toggleDrone()
-    if state.drone_on then
-        restoreDrone()
-        state.drone_on = false
-        t("🔴 Drone View OFF")
-    else
-        if state.drone_level == 0 then
-            t("⚠️ Set a level on the slider first!")
-            return
-        end
-        local n = applyDrone(state.drone_level)
-        if n > 0 then
-            state.drone_on = true
-            t("🟢 Drone View ON (Level " .. state.drone_level .. ")")
-        else
-            t("⚠️ Drone: no results")
-        end
-    end
-end
-
-local function droneSlider()
-    local items = {"0  ·  Default (OFF)"}
-    for i = 1, 10 do
-        local mark = (i == state.drone_level) and "  ✓" or ""
-        table.insert(items, string.format("%2d  ·  Level %d%s", i, i, mark))
-    end
-
-    local ch = gg.choice(items, nil, "🎯 Drone Slider (0-10)\nLevel 1 is your base max\nLevel 10 is extreme")
-    if not ch then
-        return
-    end
-
-    local newLevel = ch - 1
-
-    if state.drone_on then
-        restoreDrone()
-    end
-
-    state.drone_level = newLevel
-
-    if state.drone_on then
-        if newLevel == 0 then
-            state.drone_on = false
-            t("🎯 Drone Level 0 (Turned OFF)")
-        else
-            local n = applyDrone(newLevel)
-            if n > 0 then
-                t("🎯 Drone adjusted to Level " .. newLevel)
-            else
-                state.drone_on = false
-                t("⚠️ Failed to apply level " .. newLevel)
-            end
+    if #findings > 0 then
+        t("🚨 Anti-Cheat Alert: " .. #findings .. " issue(s) found")
+        if showPopup then
+            gg.alert(
+                "🚨 ANTI-CHEAT DETECTION REPORT\n\n" ..
+                "Status: WARNING (" .. #findings .. " detected)\n\n" ..
+                table.concat(findings, "\n") .. "\n\n" ..
+                "Tip: Disable speedhack/hooks or turn off active mods before continuing."
+            )
         end
     else
-        t("🎯 Saved: Level " .. newLevel .. " (Turn Drone ON)")
+        t("✅ Anti-Cheat Check: Clean")
+        if showPopup then
+            gg.alert(
+                "✅ ANTI-CHEAT DETECTION REPORT\n\n" ..
+                "Status: CLEAR\n" ..
+                "No speedhack, active debug hook, or basic anomalies detected."
+            )
+        end
     end
+
+    return #findings > 0, findings
 end
 
 local function safeMode()
-    t("🛡️ Clearing Cache...")
-    os.rename("/storage/emulated/0/Android/data/com.mobile.legends/cache", "/storage/emulated/0/Android/data/com.mobile.legends/anonymous")
-    os.rename("/sdcard/Android/data/com.mobile.legends/cache", "/sdcard/Android/data/com.mobile.legends/anonymous")
-    os.rename("/storage/emulated/0/Android/data/com.mobile.legends/files/UnityCache", "/storage/emulated/0/Android/data/com.mobile.legends/files/anonymous")
-    os.rename("/sdcard/Android/data/com.mobile.legends/files/UnityCache", "/sdcard/Android/data/com.mobile.legends/files/anonymous")
-    os.rename("/storage/emulated/0/Android/data/com.mobile.legends/files/dragon/BattleRecord", "/storage/emulated/0/Android/data/com.mobile.legends/files/dragon/anonymous")
-    os.rename("/sdcard/Android/data/com.mobile.legends/files/dragon/BattleRecord", "/sdcard/Android/data/com.mobile.legends/files/dragon/anonymous")
-    t("🛡️ Safe Mode Applied")
+    t("🛡️ Applying Safe Mode...")
+    local pairsToRename = {
+        {
+            "/storage/emulated/0/Android/data/com.mobile.legends/cache",
+            "/storage/emulated/0/Android/data/com.mobile.legends/anonymous"
+        },
+        {
+            "/sdcard/Android/data/com.mobile.legends/cache",
+            "/sdcard/Android/data/com.mobile.legends/anonymous"
+        },
+        {
+            "/storage/emulated/0/Android/data/com.mobile.legends/files/UnityCache",
+            "/storage/emulated/0/Android/data/com.mobile.legends/files/anonymous"
+        },
+        {
+            "/sdcard/Android/data/com.mobile.legends/files/UnityCache",
+            "/sdcard/Android/data/com.mobile.legends/files/anonymous"
+        },
+        {
+            "/storage/emulated/0/Android/data/com.mobile.legends/files/dragon/BattleRecord",
+            "/storage/emulated/0/Android/data/com.mobile.legends/files/dragon/anonymous"
+        },
+        {
+            "/sdcard/Android/data/com.mobile.legends/files/dragon/BattleRecord",
+            "/sdcard/Android/data/com.mobile.legends/files/dragon/anonymous"
+        }
+    }
+
+    local moved = 0
+    for _, pair in ipairs(pairsToRename) do
+        local ok = safeRename(pair[1], pair[2])
+        if ok then
+            moved = moved + 1
+        end
+    end
+    t("🛡️ Safe Mode done (" .. moved .. " path(s) moved)")
 end
 
 local function cleanupAll()
@@ -236,11 +225,7 @@ local function cleanupAll()
         toggleRadarHero()
         did = true
     end
-    if state.drone_on then
-        restoreDrone()
-        state.drone_on = false
-        did = true
-    end
+    state.ac_alert = false
     c()
     t(did and "🧹 Cleanup complete" or "🧹 Nothing to clean")
 end
@@ -257,6 +242,7 @@ local function menuRadar()
             "⬅️  Back to Main Menu"
         }
         local ch = gg.choice(items, nil, "📡 Radar Features")
+
         if not ch or ch == 3 then
             return
         end
@@ -267,22 +253,27 @@ local function menuRadar()
     end
 end
 
-local function menuDrone()
+local function menuAntiCheat()
     while true do
+        local statusLabel = state.ac_alert and "🚨 Alert Detected" or "✅ Clean / Unchecked"
         local items = {
-            row("Drone View", state.drone_on),
-            "🎯  Drone Slider  : " .. state.drone_level .. "/10",
+            "🔍  Run Full Detection Scan",
+            "⚡  Quick Toast Check",
+            "📊  Status: " .. statusLabel,
             "──────────",
             "⬅️  Back to Main Menu"
         }
-        local ch = gg.choice(items, nil, "🛰️ Drone & Camera")
-        if not ch or ch == 4 then
+        local ch = gg.choice(items, nil, "🕵️ Anti-Cheat Detection")
+
+        if not ch or ch == 5 then
             return
         end
         if ch == 1 then
-            toggleDrone()
+            runAntiCheatScan(true)
         elseif ch == 2 then
-            droneSlider()
+            runAntiCheatScan(false)
+        elseif ch == 3 then
+            t("Status: " .. statusLabel)
         end
         gg.sleep(250)
     end
@@ -297,6 +288,7 @@ local function menuSafety()
             "⬅️  Back to Main Menu"
         }
         local ch = gg.choice(items, nil, "🛡️ Safety & Utility")
+
         if not ch or ch == 4 then
             return
         end
@@ -317,7 +309,7 @@ local function mainMenu()
         )
         local items = {
             "📡  Radar Features",
-            "🛰️  Drone & Camera",
+            "🕵️  Anti-Cheat Detection",
             "🛡️  Safety & Utility",
             "──────────",
             "🚪  Exit Script"
@@ -330,7 +322,7 @@ local function mainMenu()
         if ch == 1 then
             menuRadar()
         elseif ch == 2 then
-            menuDrone()
+            menuAntiCheat()
         elseif ch == 3 then
             menuSafety()
         elseif ch == 5 then
@@ -345,7 +337,7 @@ end
 gg.alert(
     "🎮  MLBB TOOLS  v" .. VERSION .. "\n\n" ..
     "UI & Layout: " .. CREDIT_MAIN .. "\n" ..
-    "Scaled Drone Slider Added!\n\n" ..
+    "Radar Map & Drone removed;\nAnti-Cheat checks added.\n\n" ..
     "Tap GG's floating icon to open the menu."
 )
 
@@ -356,6 +348,9 @@ while true do
     if gg.isVisible(true) then
         gg.setVisible(false)
         mainMenu()
+    end
+    gg.sleep(100)
+end   mainMenu()
     end
     gg.sleep(100)
 end
